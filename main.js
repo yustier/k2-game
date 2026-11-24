@@ -104,7 +104,8 @@ function initRerollWiki() {
 		optgroup.appendChild(option);
 	}
 
-	const saved = normalizeWikiPrefix(localStorage.getItem('reroll-wiki') || DEFAULT_WIKI_PREFIX);
+	const articleWiki = thisU && normalizeWikiPrefix(thisU);
+	const saved = articleWiki || normalizeWikiPrefix(localStorage.getItem('reroll-wiki') || DEFAULT_WIKI_PREFIX);
 	input.value = saved ? saved.href : DEFAULT_WIKI_PREFIX;
 	updateRerollWikiUI();
 
@@ -117,17 +118,21 @@ function initRerollWiki() {
 		updateRerollWikiUI();
 	});
 	input.addEventListener('input', () => {
+		select.value = '';
 		error.textContent = '';
-		updateRerollWikiUI();
+		updateRerollWikiUI(false);
 	});
-	input.addEventListener('change', updateRerollWikiUI);
+	input.addEventListener('change', () => {
+		select.value = '';
+		updateRerollWikiUI(false);
+	});
 	form.addEventListener('submit', async (e) => {
 		e.preventDefault();
 		await rerollArticle();
 	});
 }
 
-function updateRerollWikiUI() {
+function updateRerollWikiUI(updateSelect = true) {
 	const input = document.querySelector('#reroll-wiki-url');
 	const select = document.querySelector('#reroll-wiki-select');
 	// const link = document.querySelector('#reroll-random-link');
@@ -138,16 +143,18 @@ function updateRerollWikiUI() {
 		// link.removeAttribute('href');
 	}
 	// 入力が curated 済みのWikiと一致していれば選択状態にする.
-	let matchedWiki = '';
-	if (prefix) {
-		for (const option of select.options) {
-			if (option.value && new URL(option.value).host === prefix.host) {
-				matchedWiki = option.value;
-				break;
+	if (updateSelect) {
+		let matchedWiki = '';
+		if (prefix) {
+			for (const option of select.options) {
+				if (option.value && new URL(option.value).host === prefix.host) {
+					matchedWiki = option.value;
+					break;
+				}
 			}
 		}
+		select.value = matchedWiki;
 	}
-	select.value = matchedWiki;
 
 	// siteinfo が取れたら, Special:Random のURLを正確な記事パスで上書きする.
 	const token = ++rerollWikiPreviewToken;
@@ -1101,7 +1108,7 @@ async function init() {
 		console.error(e);
 		const err = document.createElement('p');
 		err.className = 'err';
-		err.textContent = 'このWikiには関連ページ機能がありません。';
+		err.innerHTML = 'このWikiには<a href="https://www.mediawiki.org/wiki/Extension:RelatedArticles">関連ページ機能</a>がありません。';
 		document.querySelector('#quiz-k2').appendChild(err);
 	}
 	await writeAnswers();
