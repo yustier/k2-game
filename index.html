@@ -81,9 +81,15 @@
 			</form>
 		</li>
 		<li id="reroll-article">
-			<p>ボタンを押すと問題を選び直します.</p>
-			<p>出題範囲は <a href="https://ja.wikipedia.org/wiki/特別:おまかせ表示">特別:おまかせ表示 - Wikipedia</a> です.</p>
-			<input type="button" id="reroll-article-btn" value="問題を選び直す">
+			<p>ボタンを押すと, 指定したMediaWikiのSpecial:Randomから問題を選び直します.</p>
+			<form class="reroll-wrap" name="reroll-wiki">
+				<input id="reroll-wiki-url" type="text" name="wiki" value="" placeholder="https://ja.wikipedia.org/wiki/" spellcheck="false" autocomplete="off" aria-label="WikiのURL">
+				<select id="reroll-wiki-select" aria-label="よく使うWiki">
+					<option value="">候補から選ぶ...</option>
+				</select>
+				<input type="submit" id="reroll-article-btn" value="問題を選び直す">
+			</form>
+			<p id="reroll-article-error" class="err"></p>
 		</li>
 		<li id="quiz-k2">
 			<p><span class="article-name">当該記事</span> の関連ページは以下のとおりです:</p>
@@ -130,7 +136,7 @@
 
 	<hr>
 	<footer>
-		©2024, 2025 <a href="https://i6c.at">Airoku</a><br>
+		©2024, 2026 <a href="https://i6c.at">Airoku</a><br>
 		<a href="https://github.com/yustier/k2-game">Source</a>
 	</footer>
 

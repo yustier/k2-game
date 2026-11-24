@@ -7,6 +7,10 @@
     --text-green: light-dark(#0a0, #6f6);
 }
 
+html {
+    font-family: system-ui, sans-serif;
+}
+
 h1, h2 {
     text-align: center;
 }
@@ -108,6 +112,33 @@ legend h2, legend h3 {
     white-space: nowrap;
 }
 
+.reroll-wrap {
+    max-width: 600px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 5px;
+    margin-right: 40px;
+}
+
+#reroll-wiki-url {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#reroll-wiki-select {
+    flex: 0 1 auto;
+    max-width: 14em;
+}
+
+#reroll-article-btn {
+    white-space: nowrap;
+}
+
+#reroll-article-error:empty {
+    display: none;
+}
+
 .article-name {
     font-weight: bold;
 }
@@ -154,6 +185,8 @@ legend h2, legend h3 {
 
 .mlt-name {
     font-weight: bold;
+    display: inline-block;
+    max-width: 600px;
 }
 
 .mlt-desc {

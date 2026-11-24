@@ -79,6 +79,129 @@ function showMainApp() {
 	document.querySelector('.app').removeAttribute('hidden');
 }
 
+let rerollWikiPreviewTimer = null;
+let rerollWikiPreviewToken = 0;
+
+function initRerollWiki() {
+	const form = document.forms['reroll-wiki'];
+	const input = document.querySelector('#reroll-wiki-url');
+	const select = document.querySelector('#reroll-wiki-select');
+	const error = document.querySelector('#reroll-article-error');
+
+	// よく使うWikiをドロップダウンに追加する.
+	const optgroups = new Map();
+	for (const wiki of CURATED_WIKIS) {
+		let optgroup = optgroups.get(wiki.group);
+		if (!optgroup) {
+			optgroup = document.createElement('optgroup');
+			optgroup.label = wiki.group;
+			optgroups.set(wiki.group, optgroup);
+			select.appendChild(optgroup);
+		}
+		const option = document.createElement('option');
+		option.value = wiki.value;
+		option.textContent = wiki.label;
+		optgroup.appendChild(option);
+	}
+
+	const saved = normalizeWikiPrefix(localStorage.getItem('reroll-wiki') || DEFAULT_WIKI_PREFIX);
+	input.value = saved ? saved.href : DEFAULT_WIKI_PREFIX;
+	updateRerollWikiUI();
+
+	select.addEventListener('change', () => {
+		if (!select.value) {
+			return;
+		}
+		input.value = select.value;
+		error.textContent = '';
+		updateRerollWikiUI();
+	});
+	input.addEventListener('input', () => {
+		error.textContent = '';
+		updateRerollWikiUI();
+	});
+	input.addEventListener('change', updateRerollWikiUI);
+	form.addEventListener('submit', async (e) => {
+		e.preventDefault();
+		await rerollArticle();
+	});
+}
+
+function updateRerollWikiUI() {
+	const input = document.querySelector('#reroll-wiki-url');
+	const select = document.querySelector('#reroll-wiki-select');
+	// const link = document.querySelector('#reroll-random-link');
+	const prefix = normalizeWikiPrefix(input.value);
+	if (prefix) {
+		// link.href = buildSpecialRandomUrl(prefix.href);
+	} else {
+		// link.removeAttribute('href');
+	}
+	// 入力が curated 済みのWikiと一致していれば選択状態にする.
+	let matchedWiki = '';
+	if (prefix) {
+		for (const option of select.options) {
+			if (option.value && new URL(option.value).host === prefix.host) {
+				matchedWiki = option.value;
+				break;
+			}
+		}
+	}
+	select.value = matchedWiki;
+
+	// siteinfo が取れたら, Special:Random のURLを正確な記事パスで上書きする.
+	const token = ++rerollWikiPreviewToken;
+	window.clearTimeout(rerollWikiPreviewTimer);
+	if (!prefix) {
+		return;
+	}
+	rerollWikiPreviewTimer = window.setTimeout(async () => {
+		try {
+			const site = await getMediaWikiSite(prefix.href);
+			if (token !== rerollWikiPreviewToken) {
+				return;
+			}
+			// link.href = buildSpecialRandomUrlFromSite(site);
+		} catch (e) {
+			// すぐに分かる範囲のURLのままにしておく.
+		}
+	}, 800);
+}
+
+async function rerollArticle() {
+	const input = document.querySelector('#reroll-wiki-url');
+	const error = document.querySelector('#reroll-article-error');
+	const button = document.querySelector('#reroll-article-btn');
+	if (button.disabled) {
+		return;
+	}
+	const prefix = normalizeWikiPrefix(input.value);
+	if (!prefix) {
+		error.textContent = 'WikiのURLを正しく入力してください (例: https://ja.wikipedia.org/wiki/).';
+		return;
+	}
+
+	input.value = prefix.href;
+	updateRerollWikiUI();
+	error.textContent = '';
+	button.disabled = true;
+	const buttonText = button.value;
+	button.value = '問い合わせ中...';
+
+	try {
+		const randomPageURL = await queryMediaWikiAPIRandom(prefix.href);
+		localStorage.setItem('reroll-wiki', prefix.href);
+		setArticleUrl(randomPageURL);
+		updateArticleUrl();
+	} catch (e) {
+		console.error(e);
+		error.textContent = 'このWikiからランダムな記事を取得できませんでした. URLが正しいか確認してください.';
+	} finally {
+		button.disabled = false;
+		button.value = buttonText;
+	}
+}
+
 function getTime() {
 	// エラーメッセージに時間を表示するのに使う.
 	const now = new Date();
@@ -91,9 +214,299 @@ function getTime() {
 
 // MARK: Queries
 
-async function queryMediaWikiAPIRandom() {
-	// MediaWiki API を呼び出して, ランダムなページのURLを1つ取得する.
+const DEFAULT_WIKI_PREFIX = 'https://ja.wikipedia.org/wiki/';
+const CURATED_WIKIS = [
+	{ group: 'Wikipedia', value: 'https://ja.wikipedia.org/wiki/', label: 'ウィキペディア (ja)' },
+	{ group: 'Wikipedia', value: 'https://en.wikipedia.org/wiki/', label: 'Wikipedia (en)' },
+	{ group: 'Wikipedia', value: 'https://zh-classical.wikipedia.org/wiki/', label: '維基大典 (zh-classical)' },
+	{ group: 'Wiktionary', value: 'https://ja.wiktionary.org/wiki/', label: 'ウィクショナリー (ja)' },
+	{ group: 'Wiktionary', value: 'https://en.wiktionary.org/wiki/', label: 'Wiktionary (en)' },
+	{ group: 'Wikimedia Project', value: 'https://ja.wikinews.org/wiki/', label: 'ウィキニュース (ja)' },
+	{ group: 'Wikimedia Project', value: 'https://en.wikinews.org/wiki/', label: 'Wikinews (en)' },
+	{ group: 'その他', value: 'https://ja.minecraft.wiki/w/', label: 'Minecraft Wiki (ja)' },
+	{ group: 'その他', value: 'https://minecraft.wiki/w/', label: 'Minecraft Wiki (en)' },
+];
+
+const mediaWikiSiteCache = new Map();
+
+function normalizeWikiPrefix(input) {
+	// ユーザーのアバウトな入力から Wiki の URL (Special:Random の直前まで) を作る.
+	if (!input) {
+		return null;
+	}
+	let value = input.trim();
+	if (!value) {
+		return null;
+	}
+
+	if (value.startsWith('//')) {
+		value = 'https:' + value;
+	} else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+		// https?:// が省略されていても受け付ける.
+		value = 'https://' + value;
+	}
+
+	let url;
+	try {
+		url = new URL(value);
+	} catch (e) {
+		return null;
+	}
+	if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+		return null;
+	}
+
+	url.hash = '';
+
+	// Special:Random または 特別:おまかせ表示 まで入力されていても受け付ける.
+	let path = url.pathname;
+	try {
+		path = decodeURIComponent(path);
+	} catch (e) {
+		// デコードできない場合はそのまま扱う.
+	}
+	path = path.replace(/\/(?:Special|特別):(?:Random|おまかせ表示)\/?$/i, '/');
+
+	// 記事URLが入力された場合は, 記事名以降を落として Wiki の URL として扱う.
+	const wikiPath = '/wiki/';
+	const wikiIndex = path.indexOf(wikiPath);
+	if (wikiIndex !== -1 && wikiIndex + wikiPath.length < path.length) {
+		path = path.slice(0, wikiIndex + wikiPath.length);
+	}
+	url.pathname = path;
+
+	// 記事を指定するクエリは落とす.
+	for (const key of ['title', 'curid', 'oldid', 'diff', 'action', 'veaction']) {
+		url.searchParams.delete(key);
+	}
+
+	// ディレクトリを指すURLは末尾に / を付ける (index.php などのファイルは除く).
+	if (/\.php\/$/i.test(url.pathname)) {
+		url.pathname = url.pathname.replace(/\/$/, '');
+	}
+	if (url.pathname !== '/' && !url.pathname.endsWith('/') && !/\.php$/i.test(url.pathname)) {
+		url.pathname += '/';
+	}
+
+	return url;
+}
+
+function getApiUrlCandidates(wikiUrl) {
+	// Wiki の URL から MediaWiki API (api.php) の候補を推測する.
+	const url = new URL(wikiUrl);
+	const origin = url.origin;
+	const path = url.pathname;
+	const candidates = [];
+	const add = (pathname) => {
+		const candidate = new URL(pathname, origin);
+		candidate.search = '';
+		candidate.hash = '';
+		if (!candidates.includes(candidate.href)) {
+			candidates.push(candidate.href);
+		}
+	};
+
+	const dir = path.endsWith('/') ? path : path.replace(/[^/]*$/, '');
+	const parent = dir === '/' ? '/' : dir.replace(/[^/]+\/$/, '');
+
+	if (/\/api\.php$/i.test(path)) {
+		add(path);
+	} else if (/\/index\.php$/i.test(path)) {
+		add(dir + 'api.php');
+	} else if (/\/w\/$/i.test(path)) {
+		add(path + 'api.php');
+		add(parent + 'api.php');
+	} else if (path === '/') {
+		add('/w/api.php');
+		add('/api.php');
+	} else {
+		const wikiPath = '/wiki/';
+		const wikiIndex = path.indexOf(wikiPath);
+		if (wikiIndex !== -1) {
+			const base = path.slice(0, wikiIndex + 1);
+			add(base + 'w/api.php');
+			add(base + 'api.php');
+		}
+		add(dir + 'api.php');
+		if (dir !== '/') {
+			add(parent + 'w/api.php');
+		}
+	}
+
+	// 最後にありがちな場所も試す.
+	add('/w/api.php');
+	add('/api.php');
+
+	return candidates;
+}
+
+async function discoverMediaWikiSite(wikiUrl) {
+	// siteinfo を取得して, API のURLと記事のパスを特定する.
+	const origin = new URL(wikiUrl).origin;
+	const requestParams = {
+		origin: '*',
+		format: 'json',
+
+		action: 'query',
+			meta: 'siteinfo',
+			siprop: 'general',
+	};
+
+	for (const apiUrl of getApiUrlCandidates(wikiUrl)) {
+		try {
+			const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+			if (!response.ok) {
+				continue;
+			}
+			const data = await response.json();
+			const general = data.query && data.query.general;
+			if (!general) {
+				continue;
+			}
+			return {
+				apiUrl: apiUrl,
+				origin: origin,
+				scriptPath: general.scriptpath || '',
+				scriptUrl: general.script ? new URL(general.script, origin).href : new URL((general.scriptpath || '').replace(/\/+$/, '') + '/index.php', origin).href,
+				articlePath: general.articlepath || '/wiki/$1',
+				siteName: general.sitename || '',
+			};
+		} catch (e) {
+			// 次の候補を試す.
+		}
+	}
+
+	throw new Error('MediaWikiのAPIが見つかりませんでした: ' + wikiUrl);
+}
+
+function getMediaWikiSite(wikiUrl) {
+	const url = new URL(wikiUrl);
+	const key = url.origin + url.pathname;
+	let promise = mediaWikiSiteCache.get(key);
+	if (!promise) {
+		promise = discoverMediaWikiSite(wikiUrl).catch((e) => {
+			mediaWikiSiteCache.delete(key);
+			throw e;
+		});
+		mediaWikiSiteCache.set(key, promise);
+	}
+	return promise;
+}
+
+function buildPathUrl(site, value) {
+	const articlePath = site.articlePath || '/wiki/$1';
+	const encodedValue = encodePageTitle(value);
+	if (articlePath.includes('$1')) {
+		return new URL(articlePath.replace('$1', encodedValue), site.origin);
+	}
+	const url = new URL(site.scriptUrl, site.origin);
+	url.searchParams.set('title', value.replace(/ /g, '_'));
+	return url;
+}
+
+function buildArticleUrl(site, title) {
+	return buildPathUrl(site, title).href;
+}
+
+function buildCuridUrl(site, curid) {
+	const url = new URL(site.scriptUrl, site.origin);
+	url.searchParams.set('curid', curid);
+	return url.href;
+}
+
+function encodePageTitle(title) {
+	// MediaWiki の記事URL用にタイトルをエンコードする.
+	// コロン (名前空間) とスラッシュ (サブページ) はそのまま残す.
+	return encodeURIComponent(title.replace(/ /g, '_'))
+		.replace(/%2F/gi, '/')
+		.replace(/%3A/gi, ':');
+}
+
+function buildFilePathUrl(site, fileName) {
+	const url = buildPathUrl(site, 'Special:FilePath/' + fileName);
+	url.searchParams.set('height', '1000');
+	url.searchParams.set('width', '1000');
+	return url.href;
+}
+
+function buildSpecialRandomUrl(wikiUrl) {
+	const url = new URL(wikiUrl);
+	if (/\/api\.php$/i.test(url.pathname)) {
+		url.pathname = url.pathname.replace(/api\.php$/i, 'index.php');
+	}
+	if (/\/index\.php$/i.test(url.pathname)) {
+		url.searchParams.set('title', 'Special:Random');
+		return url.href;
+	}
+	url.search = '';
+	url.hash = '';
+	if (!url.pathname.endsWith('/')) {
+		url.pathname += '/';
+	}
+	url.pathname += 'Special:Random';
+	return url.href;
+}
+
+function buildSpecialRandomUrlFromSite(site) {
+	// MediaWiki の wgArticlePath から Special:Random のURLを作る.
+	const articlePath = site.articlePath || '/wiki/$1';
+	if (articlePath.includes('$1')) {
+		return new URL(articlePath.replace('$1', 'Special:Random'), site.origin).href;
+	}
+	const url = new URL(site.scriptUrl, site.origin);
+	url.searchParams.set('title', 'Special:Random');
+	return url.href;
+}
+
+function decodePageTitle(title) {
+	try {
+		return decodeURIComponent(title).replace(/_/g, ' ');
+	} catch (e) {
+		return title.replace(/_/g, ' ');
+	}
+}
+
+async function getPageTitle() {
+	const targetUrl = new URL(thisU);
+	if (targetUrl.searchParams.has('curid')) {
+		return await queryMediaWikiAPIPagename(targetUrl.searchParams.get('curid'));
+	}
+	if (targetUrl.searchParams.has('title')) {
+		return targetUrl.searchParams.get('title').replace(/_/g, ' ');
+	}
+
+	const site = await getMediaWikiSite(thisU);
+	const articlePath = site.articlePath || '/wiki/$1';
+	const markerIndex = articlePath.indexOf('$1');
+	if (markerIndex !== -1) {
+		const prefix = articlePath.slice(0, markerIndex);
+		const suffix = articlePath.slice(markerIndex + 2);
+		if (targetUrl.pathname.startsWith(prefix)) {
+			let title = targetUrl.pathname.slice(prefix.length);
+			if (suffix && title.endsWith(suffix)) {
+				title = title.slice(0, -suffix.length);
+			}
+			return decodePageTitle(title);
+		}
+	}
+
+	// 記事パスが特定できなかった場合のフォールバック.
+	const path = targetUrl.pathname;
+	const wikiIndex = path.indexOf('/wiki/');
+	if (wikiIndex !== -1) {
+		return decodePageTitle(path.slice(wikiIndex + '/wiki/'.length));
+	}
+	return decodePageTitle(path.slice(path.lastIndexOf('/') + 1));
+}
+
+async function queryMediaWikiAPIRandom(wikiPrefix = DEFAULT_WIKI_PREFIX) {
+	// MediaWiki API を呼び出して, 指定した Wiki のランダムなページのURLを1つ取得する.
 	// 詳細: https://www.mediawiki.org/wiki/API:Random
+	const prefix = normalizeWikiPrefix(wikiPrefix);
+	if (!prefix) {
+		throw new Error('WikiのURLが正しくありません.');
+	}
+	const site = await getMediaWikiSite(prefix.href);
 	const requestParams = {
 		origin: '*',
 		format: 'json',
@@ -104,14 +517,17 @@ async function queryMediaWikiAPIRandom() {
 				rnlimit: 1,
 	};
 
-	const targetUrl = new URL('https://ja.wikipedia.org/');
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
-
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
+	if (!response.ok) {
+		throw new Error('ランダムな記事を取得できませんでした.');
+	}
 	const data = await response.json();
-	const pageId = data.query.random[0].id;
-	return `https://${domain}/?curid=${pageId}`;
+	const page = data.query && data.query.random && data.query.random[0];
+	if (!page) {
+		throw new Error('ランダムな記事を取得できませんでした.');
+	}
+	// アドレスバーに記事名が出ないように curid を使う.
+	return buildCuridUrl(site, page.id);
 }
 
 async function queryMediaWikiAPIPagename(curid) {
@@ -127,11 +543,9 @@ async function queryMediaWikiAPIPagename(curid) {
 			pageids: curid,
 	};
 
-	const targetUrl = new URL(thisU);
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
+	const site = await getMediaWikiSite(thisU);
 
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
 	const data = await response.json();
 	return data.query.pages[Object.keys(data.query.pages)[0]].title;
 }
@@ -156,21 +570,12 @@ async function queryMediaWikiAPIMlt() {
 				pithumbsize: 160,
 	};
 
-	const targetUrl = new URL(thisU);
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
+	const site = await getMediaWikiSite(thisU);
 
-	let pageTitle;
-	if (targetUrl.searchParams.has('curid')) {
-		pageTitle = await queryMediaWikiAPIPagename(targetUrl.searchParams.get('curid'));
-	} else {
-		const path = targetUrl.pathname;
-		const pageTitleUrl = path.substring(path.indexOf('/wiki/') + 6);
-		pageTitle = decodeURIComponent(pageTitleUrl);
-	}
-	requestParams.gsrsearch = 'morelike:' + (await pageTitle);
+	const pageTitle = await getPageTitle();
+	requestParams.gsrsearch = 'morelike:' + pageTitle;
 
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
 	const data = await response.json();
 	return data;
 }
@@ -192,20 +597,15 @@ async function queryMediaWikiAPIRedirects() {
 	}
 
 	const targetUrl = new URL(thisU);
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
-
 	if (targetUrl.searchParams.has('curid')) {
 		const curid = targetUrl.searchParams.get('curid');
 		requestParams.pageids = curid;
 	} else {
-		const path = targetUrl.pathname;
-		const pageTitleUrl = path.substring(path.indexOf('/wiki/') + 6);
-		const pageTitle = decodeURIComponent(pageTitleUrl);
-		requestParams.titles = pageTitle;
+		requestParams.titles = await getPageTitle();
 	}
 
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const site = await getMediaWikiSite(thisU);
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
 	const data = await response.json();
 	return data;
 }
@@ -224,18 +624,7 @@ async function queryMediaWikiDisambiguation() {
 				srlimit: 'max',
 	};
 
-	const targetUrl = new URL(thisU);
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
-
-	let pageTitle;
-	if (targetUrl.searchParams.has('curid')) {
-		pageTitle = await queryMediaWikiAPIPagename(targetUrl.searchParams.get('curid'));
-	} else {
-		const path = targetUrl.pathname;
-		const pageTitleUrl = path.substring(path.indexOf('/wiki/') + 6);
-		pageTitle = decodeURIComponent(pageTitleUrl);
-	}
+	const pageTitle = await getPageTitle();
 	const searchQuery = `linksto:"${pageTitle}" incategory:"曖昧さ回避" OR hastemplate:"Otheruses" OR hastemplate:"Otheruseslist" OR hastemplate:"Otheruses2" OR hastemplate:"For" OR hastemplate:"Other people" OR hastemplate:"Other ships" OR hastemplate:"混同" OR hastemplate:"簡易区別" OR hastemplate:"別人"`;
 	/**
 	 *  現状だとこの方式は使えないっぽい.
@@ -248,7 +637,8 @@ async function queryMediaWikiDisambiguation() {
 	 */
 	requestParams.srsearch = searchQuery;
 
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const site = await getMediaWikiSite(thisU);
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
 	const data = await response.json();
 
 	return data;
@@ -266,20 +656,15 @@ async function queryMediaWikiAPIImageList() {
 	}
 
 	const targetUrl = new URL(thisU);
-	const domain = targetUrl.hostname;
-	const apiUrl = `https://${domain}/w/api.php`;
-
 	if (targetUrl.searchParams.has('curid')) {
 		const curid = targetUrl.searchParams.get('curid');
 		requestParams.pageid = curid;
 	} else {
-		const path = targetUrl.pathname;
-		const pageTitleUrl = path.substring(path.indexOf('/wiki/') + 6);
-		const pageTitle = decodeURIComponent(pageTitleUrl);
-		requestParams.page = pageTitle;
+		requestParams.page = await getPageTitle();
 	}
 
-	const response = await fetch(apiUrl + '?' + new URLSearchParams(requestParams));
+	const site = await getMediaWikiSite(thisU);
+	const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
 	const data = await response.json();
 
 	const images = data.parse.images;
@@ -319,7 +704,10 @@ async function setArticleUrlByTitle() {
 	if (urlThisU.searchParams.has('curid')) {
 		const curid = urlThisU.searchParams.get('curid');
 		const pageTitle = await queryMediaWikiAPIPagename(curid);
-		setArticleUrl(urlThisU.origin + '/wiki/' + pageTitle);
+		if (pageTitle) {
+			const site = await getMediaWikiSite(thisU);
+			setArticleUrl(buildArticleUrl(site, pageTitle));
+		}
 	}
 }
 
@@ -525,7 +913,9 @@ async function writeAnswers() {
 			break;
 	}
 	const curid = await getCurid();
-	copyAnswerText += new URL(thisU).origin + '/?curid=' + curid;
+	const site = await getMediaWikiSite(thisU);
+	const curidUrl = buildCuridUrl(site, curid);
+	copyAnswerText += curidUrl;
 	const copyAnswer = document.querySelector('#copy-answer');
 	copyAnswer.textContent = copyAnswerText;
 
@@ -537,7 +927,7 @@ async function writeAnswers() {
 	if (params.has('share')) {
 		params.delete('share');
 	}
-	params.set('u', `${new URL(thisU).origin}/?curid=${curid}`);
+	params.set('u', curidUrl);
 	params.set('mode', 'play');
 	params.set('share', '1');
 	const paramsText = params.toString();
@@ -549,6 +939,8 @@ async function writeAnswers() {
 // MARK: Main
 
 async function init() {
+	initRerollWiki();
+
 	document.forms['select-mode'].addEventListener('change', () => {
 		thisParams.set('mode', document.forms['select-mode'].elements['mode'].value);
 		// モードをsetに変更した場合shareパラメータを剥がす
@@ -566,13 +958,6 @@ async function init() {
 
 	document.querySelector('#set-article-btn').addEventListener('click', (e) => {
 		e.preventDefault();
-		updateArticleUrl();
-	});
-	document.querySelector('#reroll-article-btn').addEventListener('click', async (e) => {
-		e.preventDefault();
-		const randomPageURL = await queryMediaWikiAPIRandom();
-		const articleUrl = document.querySelector('#article-url');
-		setArticleUrl(randomPageURL);
 		updateArticleUrl();
 	});
 
@@ -593,7 +978,8 @@ async function init() {
 			return;
 		}
 		const img = document.createElement('img');
-		img.src = `${(new URL(thisU)).origin}/wiki/Special:FilePath/${(fileName)}?height=1000&width=1000`;
+		const site = await getMediaWikiSite(thisU);
+		img.src = buildFilePathUrl(site, fileName);
 		img.className = 'article-image';
 		articleImages.appendChild(img);
 
@@ -625,9 +1011,10 @@ async function init() {
 			err.textContent = 'この記事には画像がありません.';
 			document.querySelector('#quiz-image-quiz').appendChild(err);
 		} else {
+			const site = await getMediaWikiSite(thisU);
 			for (const image of window.mediaWikiAPIResponseImageList) {
 				const img = document.createElement('img');
-				img.src = `${new URL(thisU).origin}/wiki/Special:FilePath/${image}?height=1000&width=1000`;
+				img.src = buildFilePathUrl(site, image);
 				img.className = 'article-image';
 				articleImages.appendChild(img);
 			}
