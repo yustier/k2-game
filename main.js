@@ -104,9 +104,10 @@ function initRerollWiki() {
 		optgroup.appendChild(option);
 	}
 
+	const poolUrl = thisParams.get('p');
 	const articleWiki = thisU && normalizeWikiPrefix(thisU);
 	const saved = articleWiki || normalizeWikiPrefix(localStorage.getItem('reroll-wiki') || DEFAULT_WIKI_PREFIX);
-	input.value = saved ? saved.href : DEFAULT_WIKI_PREFIX;
+	input.value = poolUrl || (saved ? saved.href : DEFAULT_WIKI_PREFIX);
 	updateRerollWikiUI();
 
 	select.addEventListener('change', () => {
@@ -145,7 +146,7 @@ function updateRerollWikiUI(updateSelect = true) {
 	// 入力が curated 済みのWikiと一致していれば選択状態にする.
 	if (updateSelect) {
 		let matchedWiki = '';
-		if (prefix) {
+		if (prefix && !getRandomCategoryTitle(input.value)) {
 			for (const option of select.options) {
 				if (option.value && new URL(option.value).host === prefix.host) {
 					matchedWiki = option.value;
@@ -182,13 +183,16 @@ async function rerollArticle() {
 	if (button.disabled) {
 		return;
 	}
-	const prefix = normalizeWikiPrefix(input.value);
+	const wikiInput = input.value;
+	const prefix = normalizeWikiPrefix(wikiInput);
 	if (!prefix) {
-		error.textContent = 'WikiのURLを正しく入力してください (例: https://ja.wikipedia.org/wiki/).';
+		error.textContent = 'WikiのURLを正しく入力してください. (例: https://ja.wikipedia.org/wiki/)';
 		return;
 	}
 
-	input.value = prefix.href;
+	if (!getRandomCategoryTitle(wikiInput)) {
+		input.value = prefix.href;
+	}
 	updateRerollWikiUI();
 	error.textContent = '';
 	button.disabled = true;
@@ -196,7 +200,8 @@ async function rerollArticle() {
 	button.value = '問い合わせ中...';
 
 	try {
-		const randomPageURL = await queryMediaWikiAPIRandom(prefix.href);
+		const randomPageURL = await queryMediaWikiAPIRandom(wikiInput);
+		thisParams.set('p', wikiInput);
 		localStorage.setItem('reroll-wiki', prefix.href);
 		setArticleUrl(randomPageURL);
 		updateArticleUrl();
@@ -296,6 +301,30 @@ function normalizeWikiPrefix(input) {
 	}
 
 	return url;
+}
+
+function getRandomCategoryTitle(input) {
+	let url;
+	try {
+		url = new URL(input);
+	} catch (e) {
+		return null;
+	}
+
+	let title = url.searchParams.get('title');
+	if (!title) {
+		let path = url.pathname;
+		try {
+			path = decodeURIComponent(path);
+		} catch (e) {
+			// デコードできない場合はそのまま扱う.
+		}
+		const wikiIndex = path.indexOf('/wiki/');
+		title = wikiIndex === -1 ? '' : path.slice(wikiIndex + '/wiki/'.length);
+	}
+
+	const match = title.match(/^(?:Special|特別):(?:RandomInCategory|カテゴリ内おまかせ表示)\/(.+?)\/?$/i);
+	return match ? decodePageTitle(match[1]) : null;
 }
 
 function getApiUrlCandidates(wikiUrl) {
@@ -514,6 +543,46 @@ async function queryMediaWikiAPIRandom(wikiPrefix = DEFAULT_WIKI_PREFIX) {
 		throw new Error('WikiのURLが正しくありません.');
 	}
 	const site = await getMediaWikiSite(prefix.href);
+	const categoryTitle = getRandomCategoryTitle(wikiPrefix);
+	if (categoryTitle) {
+		let selectedPage = null;
+		let memberCount = 0;
+		let continuation = {};
+		do {
+			const requestParams = {
+				origin: '*',
+				format: 'json',
+				action: 'query',
+				list: 'categorymembers',
+				cmtitle: 'Category:' + categoryTitle,
+				cmnamespace: 0,
+				cmlimit: 'max',
+				...continuation,
+			};
+			const response = await fetch(site.apiUrl + '?' + new URLSearchParams(requestParams));
+			if (!response.ok) {
+				throw new Error('カテゴリ内のページを取得できませんでした.');
+			}
+			const data = await response.json();
+			const members = data.query && data.query.categorymembers;
+			if (!Array.isArray(members)) {
+				throw new Error('カテゴリ内のページを取得できませんでした.');
+			}
+			for (const page of members) {
+				memberCount += 1;
+				if (Math.random() < 1 / memberCount) {
+					selectedPage = page;
+				}
+			}
+			continuation = data.continue || null;
+		} while (continuation);
+
+		if (!selectedPage) {
+			throw new Error('カテゴリ内にページがありません.');
+		}
+		return buildCuridUrl(site, selectedPage.pageid);
+	}
+
 	const requestParams = {
 		origin: '*',
 		format: 'json',
@@ -1039,10 +1108,10 @@ async function init() {
 		const copyAnswerResult = document.querySelector('#copy-answer-result');
 		navigator.clipboard.writeText(copyAnswer.textContent).then(() => {
 			copyAnswerResult.className = 'good';
-			copyAnswerResult.textContent = 'クリップボードにコピーしました。 (' + getTime() + ')';
+			copyAnswerResult.textContent = 'クリップボードにコピーしました. (' + getTime() + ')';
 		}).catch((err) => {
 			copyAnswerResult.className = 'err';
-			copyAnswerResult.textContent = 'クリップボードへのコピーに失敗しました。 (' + getTime() + ')\n' + err;
+			copyAnswerResult.textContent = 'クリップボードへのコピーに失敗しました. (' + getTime() + ')\n' + err;
 		});
 	});
 	document.querySelector('#copy-link-btn').addEventListener('click', (e) => {
@@ -1051,10 +1120,10 @@ async function init() {
 		const copyLinkResult = document.querySelector('#copy-link-result');
 		navigator.clipboard.writeText(copyLink.textContent).then(() => {
 			copyLinkResult.className = 'good';
-			copyLinkResult.textContent = 'クリップボードにコピーしました。 (' + getTime() + ')';
+			copyLinkResult.textContent = 'クリップボードにコピーしました. (' + getTime() + ')';
 		}).catch((err) => {
 			copyLinkResult.className = 'err';
-			copyLinkResult.textContent = 'クリップボードへのコピーに失敗しました。 (' + getTime() + ')\n' + err;
+			copyLinkResult.textContent = 'クリップボードへのコピーに失敗しました. (' + getTime() + ')\n' + err;
 		});
 	});
 
@@ -1094,7 +1163,7 @@ async function init() {
 		console.error(e);
 		const err = document.createElement('p');
 		err.className = 'err';
-		err.textContent = '有効なMediaWikiの記事URLを指定してください。';
+		err.textContent = '有効なMediaWikiの記事URLを指定してください.';
 		document.querySelector('#set-article').appendChild(err);
 		document.querySelector('#no-js').setAttribute('hidden', true);
 		showMainApp();
@@ -1108,7 +1177,7 @@ async function init() {
 		console.error(e);
 		const err = document.createElement('p');
 		err.className = 'err';
-		err.innerHTML = 'このWikiには<a href="https://www.mediawiki.org/wiki/Extension:RelatedArticles">関連ページ機能</a>がありません。';
+		err.innerHTML = 'このWikiには<a href="https://www.mediawiki.org/wiki/Extension:RelatedArticles">関連ページ機能</a>がありません.';
 		document.querySelector('#quiz-k2').appendChild(err);
 	}
 	await writeAnswers();
